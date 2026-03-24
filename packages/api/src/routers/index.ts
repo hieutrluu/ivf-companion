@@ -4,19 +4,33 @@ import type { InferRouterInputs } from "@orpc/server";
 import type { InferRouterOutputs } from "@orpc/server";
 import { filesRouter } from "./files";
 import { usersRouter } from "./users";
-// import { messagesRouter } from "./messages";
-// import { customersRouter } from "./customers";
-// import { dealsRouter } from "./deals";
-// import { activitiesRouter } from "./activities";
+import { patientProfilesRouter } from "./patient-profiles";
+import { medicationsRouter } from "./medications";
+import { medicationLogsRouter } from "./medication-logs";
+import { symptomEntriesRouter } from "./symptom-entries";
+import { checklistItemsRouter } from "./checklist-items";
+import { checklistCompletionsRouter } from "./checklist-completions";
+import { notificationsRouter } from "./notifications";
+import { notificationPreferencesRouter } from "./notification-preferences";
+import { nursePatientAssignmentsRouter } from "./nurse-patient-assignments";
+import { otpVerificationsRouter } from "./otp-verifications";
 
-// The inferred type of appRouter cannot be named without a reference to .bun/@types+pg@8.15.6/node_modules/@types/pg. This is likely not portable. A type annotation is necessary.
-// @ts-nocheck (ts 2742)
 export const appRouter = {
   healthCheck: publicProcedure.handler(() => {
     return "OK";
   }),
   files: filesRouter,
   users: usersRouter,
+  patientProfiles: patientProfilesRouter,
+  medications: medicationsRouter,
+  medicationLogs: medicationLogsRouter,
+  symptomEntries: symptomEntriesRouter,
+  checklistItems: checklistItemsRouter,
+  checklistCompletions: checklistCompletionsRouter,
+  notifications: notificationsRouter,
+  notificationPreferences: notificationPreferencesRouter,
+  nursePatientAssignments: nursePatientAssignmentsRouter,
+  otpVerifications: otpVerificationsRouter,
 };
 export type AppRouter = typeof appRouter;
 export type AppRouterClient = RouterClient<typeof appRouter>;
