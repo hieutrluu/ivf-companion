@@ -11,7 +11,7 @@ const requestHandler = createRequestHandler();
 const rpcHandler = new RPCHandler(appRouter, {
   interceptors: [
     onError((error) => {
-      console.error(error);
+      console.error(JSON.stringify(error));
     }),
   ],
 });
