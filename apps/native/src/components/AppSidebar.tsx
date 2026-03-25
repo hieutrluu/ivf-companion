@@ -1,5 +1,10 @@
 import { useRouter, usePathname } from "expo-router";
-import { House, User } from "lucide-react-native";
+import {
+  House,
+  Pill,
+  BookOpen,
+  User,
+} from "lucide-react-native";
 import * as React from "react";
 import {
   StyleSheet,
@@ -34,12 +39,10 @@ const AppSidebar: React.FC = () => {
     route,
     icon: Icon,
     label,
-    accessibilityLabel,
   }: {
     route: string;
-    icon: React.ComponentType<any>;
+    icon: React.ComponentType<{ size: number; color: string; strokeWidth?: number }>;
     label: string;
-    accessibilityLabel: string;
   }) => {
     const isActive = activeTab === route;
 
@@ -47,13 +50,13 @@ const AppSidebar: React.FC = () => {
       <TouchableOpacity
         style={styles.tabButton}
         onPress={() => handleTabPress(route)}
-        accessibilityLabel={accessibilityLabel}
+        accessibilityLabel={label}
         activeOpacity={0.7}
       >
         <View style={[styles.iconCircle, isActive && styles.iconCircleActive]}>
           <Icon
             size={22}
-            color={isActive ? "#FFFFFF" : "#6B7280"}
+            color={isActive ? "#FFFFFF" : "#999999"}
             strokeWidth={isActive ? 2.5 : 2}
           />
         </View>
@@ -64,28 +67,20 @@ const AppSidebar: React.FC = () => {
     );
   };
 
+  if (!user) {
+    return null;
+  }
+
   return (
     <View
       style={[styles.container, Platform.OS === "ios" && styles.iosPadding]}
     >
-      <View style={styles.border} />
       <View style={styles.inner}>
         <View style={styles.row}>
-          {!user ? (
-            <TabButton
-              route="/Login"
-              icon={House}
-              label="Login"
-              accessibilityLabel="Login"
-            />
-          ) : (
-            <TabButton
-              route="/"
-              icon={User}
-              label="Profile"
-              accessibilityLabel="User Profile"
-            />
-          )}
+          <TabButton route="/" icon={House} label="HOME" />
+          <TabButton route="/medications" icon={Pill} label="MEDS" />
+          <TabButton route="/journal" icon={BookOpen} label="JOURNAL" />
+          <TabButton route="/profile" icon={User} label="PROFILE" />
         </View>
       </View>
     </View>
@@ -110,11 +105,6 @@ const styles = StyleSheet.create({
   iosPadding: {
     paddingBottom: 32,
   },
-  border: {
-    height: 1,
-    backgroundColor: "#F3F4F6",
-    width: "100%",
-  },
   inner: {
     paddingHorizontal: 16,
     paddingTop: 12,
@@ -123,16 +113,12 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     justifyContent: "space-around",
     alignItems: "center",
-    gap: 8,
   },
   tabButton: {
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    paddingVertical: 8,
-    paddingHorizontal: 4,
-    borderRadius: 16,
-    minHeight: 64,
+    paddingVertical: 4,
   },
   iconCircle: {
     width: 40,
@@ -140,22 +126,21 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 4,
+    marginBottom: 2,
     backgroundColor: "transparent",
   },
   iconCircleActive: {
-    backgroundColor: "#6366F1",
+    backgroundColor: "#3D8B5E",
   },
   tabLabel: {
-    fontSize: 12,
-    fontWeight: "500",
+    fontSize: 10,
+    fontWeight: "600",
     textAlign: "center",
-    marginTop: 2,
-    color: "#6B7280",
+    color: "#999999",
+    letterSpacing: 0.5,
   },
   tabLabelActive: {
-    color: "#6366F1",
-    fontWeight: "600",
+    color: "#3D8B5E",
   },
 });
 

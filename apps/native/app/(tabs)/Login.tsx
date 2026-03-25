@@ -1,21 +1,20 @@
 import { useYboardAuth } from "@yboard/auth-mobile";
 import { useRouter } from "expo-router";
-import { LogIn, User as UserIcon } from "lucide-react-native";
+import { Heart } from "lucide-react-native";
 import { useEffect } from "react";
 import {
   ActivityIndicator,
-  ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 
 export default function LoginScreen() {
   const { user, signIn, isLoading } = useYboardAuth();
   const router = useRouter();
 
-  // Redirect to profile if already signed in
   useEffect(() => {
     if (user && !isLoading) {
       router.replace("/(tabs)/");
@@ -24,121 +23,122 @@ export default function LoginScreen() {
 
   if (isLoading) {
     return (
-      <View style={styles.centered}>
-        <ActivityIndicator size="large" color="#6366F1" />
-        <Text style={styles.loadingText}>Loading...</Text>
-      </View>
+      <SafeAreaView style={styles.container}>
+        <View style={styles.centered}>
+          <ActivityIndicator size="large" color="#3D8B5E" />
+          <Text style={styles.loadingText}>Loading...</Text>
+        </View>
+      </SafeAreaView>
     );
   }
 
   const handleSignIn = async () => {
     try {
       await signIn();
-    } catch (error) {
+    } catch {
       // silently handle
     }
   };
 
   return (
-    <ScrollView contentContainerStyle={styles.container}>
-      <View style={styles.inner}>
-        <View style={styles.card}>
-          {/* Brand area */}
-          <View style={styles.brandArea}>
-            <View style={styles.iconContainer}>
-              <UserIcon size={36} color="#6366F1" />
-            </View>
-            <Text style={styles.title}>Welcome</Text>
-            <Text style={styles.subtitle}>Sign in to your account</Text>
-          </View>
-
-          <TouchableOpacity
-            style={styles.button}
-            onPress={handleSignIn}
-            activeOpacity={0.8}
-          >
-            <LogIn size={20} color="#FFFFFF" />
-            <Text style={styles.buttonText}>Sign In</Text>
-          </TouchableOpacity>
+    <SafeAreaView style={styles.container}>
+      <View style={styles.content}>
+        {/* Heart Icon */}
+        <View style={styles.iconContainer}>
+          <Heart size={40} color="#3D8B5E" />
         </View>
+
+        {/* Title */}
+        <Text style={styles.title}>Welcome to IVF Companion</Text>
+        <Text style={styles.subtitle}>
+          Enter your phone number to get started
+        </Text>
+
+        {/* Login Button */}
+        <TouchableOpacity
+          style={styles.button}
+          onPress={handleSignIn}
+          activeOpacity={0.8}
+        >
+          <Text style={styles.buttonText}>Click to login</Text>
+        </TouchableOpacity>
+
+        {/* Terms */}
+        <Text style={styles.terms}>
+          By continuing, you agree to our Terms & Privacy Policy.
+        </Text>
       </View>
-    </ScrollView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
-    flexGrow: 1,
-    backgroundColor: "#FAFAFA",
-    padding: 24,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  inner: {
-    width: "100%",
-    maxWidth: 400,
-    alignItems: "center",
+    flex: 1,
+    backgroundColor: "#F5F4F1",
   },
   centered: {
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
-    backgroundColor: "#FAFAFA",
   },
   loadingText: {
     marginTop: 12,
     fontSize: 16,
-    color: "#6B7280",
+    color: "#999999",
     fontWeight: "500",
   },
-  card: {
-    backgroundColor: "#FFFFFF",
-    borderRadius: 24,
-    padding: 32,
-    width: "100%",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.06,
-    shadowRadius: 12,
-    elevation: 3,
-  },
-  brandArea: {
+  content: {
+    flex: 1,
+    justifyContent: "center",
     alignItems: "center",
-    marginBottom: 32,
+    paddingHorizontal: 32,
   },
   iconContainer: {
-    width: 80,
-    height: 80,
-    borderRadius: 24,
-    backgroundColor: "#EEF2FF",
+    width: 100,
+    height: 100,
+    borderRadius: 50,
+    backgroundColor: "#E8F5E9",
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 20,
+    marginBottom: 32,
   },
   title: {
-    fontSize: 28,
+    fontSize: 26,
     fontWeight: "700",
-    color: "#111827",
+    color: "#1A1A1A",
+    textAlign: "center",
     marginBottom: 8,
   },
   subtitle: {
-    color: "#6B7280",
-    fontSize: 15,
+    fontSize: 14,
+    color: "#999999",
     textAlign: "center",
+    marginBottom: 40,
   },
   button: {
-    flexDirection: "row",
-    backgroundColor: "#6366F1",
+    backgroundColor: "#3D8B5E",
     paddingVertical: 16,
-    paddingHorizontal: 24,
+    paddingHorizontal: 48,
     borderRadius: 14,
+    width: "100%",
     alignItems: "center",
-    justifyContent: "center",
+    shadowColor: "#3D8B5E",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.3,
+    shadowRadius: 4,
+    elevation: 3,
   },
   buttonText: {
     color: "#FFFFFF",
     fontWeight: "600",
     fontSize: 16,
-    marginLeft: 8,
+  },
+  terms: {
+    fontSize: 12,
+    color: "#BBBBBB",
+    textAlign: "center",
+    marginTop: 24,
+    lineHeight: 18,
   },
 });
