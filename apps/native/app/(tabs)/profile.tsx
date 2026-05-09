@@ -1,15 +1,7 @@
 import React from "react";
-import { useYboardAuth } from "@yboard/auth-mobile";
-import { useRouter } from "expo-router";
 import * as Haptics from "expo-haptics";
-import * as Crypto from "expo-crypto";
-import {
-  LogOut,
-  Heart,
-} from "lucide-react-native";
-import { useEffect } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { orpc, client } from "@/src/utils/query-client";
+import { id } from "@instantdb/react-native";
+import { LogOut, Heart } from "lucide-react-native";
 import {
   Platform,
   ScrollView,
@@ -21,69 +13,64 @@ import {
   Switch,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { db } from "@/src/lib/db";
 
 export default function ProfileScreen() {
-  const { signOut, isLoading, user } = useYboardAuth();
-  const router = useRouter();
-  const queryClient = useQueryClient();
+  const { user, isLoading: authLoading } = db.useAuth();
 
-  const { data: profileData } = useQuery(
-    orpc.patientProfiles.selectAll.queryOptions(),
-  );
-  const currentProfile = profileData?.[0];
-
-  const { data: notifPrefs } = useQuery(
-    orpc.notificationPreferences.selectAll.queryOptions(),
-  );
-  const currentPrefs = notifPrefs?.[0];
-
-  const updatePrefsMutation = useMutation({
-    mutationFn: async (prefs: {
-      medicationReminders?: boolean;
-      appointmentAlerts?: boolean;
-      wellnessTips?: boolean;
-    }) => {
-      if (currentPrefs) {
-        return client.notificationPreferences.updateMany({
-          items: [{ id: currentPrefs.id, ...prefs }],
-        });
-      }
-      return client.notificationPreferences.insertMany({
-        items: [
-          {
-            id: Crypto.randomUUID(),
-            userId: user?.id ?? "",
-            medicationReminders: prefs.medicationReminders ?? true,
-            appointmentAlerts: prefs.appointmentAlerts ?? true,
-            wellnessTips: prefs.wellnessTips ?? false,
+  const { data } = db.useQuery(
+    user
+      ? {
+          $users: {
+            $: { where: { id: user.id } },
+            patientProfile: {},
+            notificationPreferences: {},
           },
-        ],
-      });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey:
-          orpc.notificationPreferences.selectAll.queryOptions().queryKey,
-      });
-    },
-  });
+        }
+      : null,
+  );
 
-  useEffect(() => {
-    if (!user && !isLoading) {
-      router.replace("/(tabs)/Login");
-    }
-  }, [user, isLoading, router]);
+  const me = data?.$users?.[0];
+  const profile = me?.patientProfile;
+  const prefs = me?.notificationPreferences;
 
-  const handleSignOut = () => {
-    if (Platform.OS !== "web") {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-      signOut();
+  const updatePrefs = async (
+    next: Partial<{
+      medicationReminders: boolean;
+      appointmentAlerts: boolean;
+      wellnessTips: boolean;
+    }>,
+  ) => {
+    if (!user) return;
+    if (prefs) {
+      await db.transact(
+        db.tx.notificationPreferences[prefs.id].update({
+          ...next,
+          updatedAt: Date.now(),
+        }),
+      );
     } else {
-      signOut({ returnTo: process.env.EXPO_PUBLIC_WEB_URL! });
+      await db.transact(
+        db.tx.notificationPreferences[id()]
+          .update({
+            medicationReminders: next.medicationReminders ?? true,
+            appointmentAlerts: next.appointmentAlerts ?? true,
+            wellnessTips: next.wellnessTips ?? false,
+            updatedAt: Date.now(),
+          })
+          .link({ user: user.id }),
+      );
     }
   };
 
-  if (isLoading) {
+  const handleSignOut = async () => {
+    if (Platform.OS !== "web") {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    }
+    await db.auth.signOut();
+  };
+
+  if (authLoading) {
     return (
       <SafeAreaView style={styles.container}>
         <View style={styles.centered}>
@@ -96,9 +83,9 @@ export default function ProfileScreen() {
   if (!user) return null;
 
   const userName =
-    user.firstName && user.lastName
-      ? `${user.firstName} ${user.lastName}`
-      : user.email?.split("@")[0] ?? "User";
+    me?.firstName && me?.lastName
+      ? `${me.firstName} ${me.lastName}`
+      : (me?.firstName ?? user.email?.split("@")[0] ?? "User");
 
   const initials = userName
     .split(" ")
@@ -107,9 +94,9 @@ export default function ProfileScreen() {
     .toUpperCase()
     .slice(0, 2);
 
-  const currentStageName = currentProfile?.currentStage
-    ? currentProfile.currentStage.charAt(0).toUpperCase() +
-      currentProfile.currentStage.slice(1).replace("_", " ")
+  const currentStageName = profile?.currentStage
+    ? profile.currentStage.charAt(0).toUpperCase() +
+      profile.currentStage.slice(1).replace("_", " ")
     : "Not set";
 
   return (
@@ -122,7 +109,10 @@ export default function ProfileScreen() {
           {/* Role Badge */}
           <View style={styles.roleBadgeTop}>
             <Heart size={12} color="#3D8B5E" />
-            <Text style={styles.roleBadgeTopText}>Patient</Text>
+            <Text style={styles.roleBadgeTopText}>
+              {(me?.role ?? "patient").charAt(0).toUpperCase() +
+                (me?.role ?? "patient").slice(1)}
+            </Text>
           </View>
 
           {/* Profile Card */}
@@ -132,7 +122,7 @@ export default function ProfileScreen() {
             </View>
             <Text style={styles.profileName}>{userName}</Text>
             <Text style={styles.profileSubtitle}>
-              IVF Patient · Cycle {currentProfile?.currentCycle ?? 1}
+              IVF Patient · Cycle {profile?.currentCycle ?? 1}
             </Text>
           </View>
 
@@ -143,7 +133,10 @@ export default function ProfileScreen() {
             <View style={styles.infoRow}>
               <Text style={styles.infoLabel}>Role</Text>
               <View style={styles.roleBadge}>
-                <Text style={styles.roleText}>Patient</Text>
+                <Text style={styles.roleText}>
+                  {(me?.role ?? "patient").charAt(0).toUpperCase() +
+                    (me?.role ?? "patient").slice(1)}
+                </Text>
               </View>
             </View>
             <View style={styles.divider} />
@@ -151,7 +144,7 @@ export default function ProfileScreen() {
             <View style={styles.infoRow}>
               <Text style={styles.infoLabel}>Treating Doctor</Text>
               <Text style={styles.infoValue}>
-                {currentProfile?.treatingDoctor ?? "Not set"}
+                {profile?.treatingDoctor ?? "Not set"}
               </Text>
             </View>
             <View style={styles.divider} />
@@ -159,7 +152,7 @@ export default function ProfileScreen() {
             <View style={styles.infoRow}>
               <Text style={styles.infoLabel}>Current Cycle</Text>
               <Text style={styles.infoValue}>
-                Cycle {currentProfile?.currentCycle ?? 1}
+                Cycle {profile?.currentCycle ?? 1}
               </Text>
             </View>
             <View style={styles.divider} />
@@ -172,7 +165,7 @@ export default function ProfileScreen() {
 
             <View style={styles.infoRow}>
               <Text style={styles.infoLabel}>Email</Text>
-              <Text style={styles.infoValue}>{user.email ?? "—"}</Text>
+              <Text style={styles.infoValue}>{me?.email ?? "—"}</Text>
             </View>
           </View>
 
@@ -183,9 +176,9 @@ export default function ProfileScreen() {
             <View style={styles.toggleRow}>
               <Text style={styles.toggleLabel}>Medication Reminders</Text>
               <Switch
-                value={currentPrefs?.medicationReminders ?? true}
+                value={prefs?.medicationReminders ?? true}
                 onValueChange={(val) =>
-                  updatePrefsMutation.mutate({ medicationReminders: val })
+                  updatePrefs({ medicationReminders: val })
                 }
                 trackColor={{ false: "#D0CCC5", true: "#3D8B5E" }}
                 thumbColor="#FFFFFF"
@@ -196,10 +189,8 @@ export default function ProfileScreen() {
             <View style={styles.toggleRow}>
               <Text style={styles.toggleLabel}>Appointment Alerts</Text>
               <Switch
-                value={currentPrefs?.appointmentAlerts ?? true}
-                onValueChange={(val) =>
-                  updatePrefsMutation.mutate({ appointmentAlerts: val })
-                }
+                value={prefs?.appointmentAlerts ?? true}
+                onValueChange={(val) => updatePrefs({ appointmentAlerts: val })}
                 trackColor={{ false: "#D0CCC5", true: "#3D8B5E" }}
                 thumbColor="#FFFFFF"
               />
@@ -209,10 +200,8 @@ export default function ProfileScreen() {
             <View style={styles.toggleRow}>
               <Text style={styles.toggleLabel}>Wellness Tips</Text>
               <Switch
-                value={currentPrefs?.wellnessTips ?? false}
-                onValueChange={(val) =>
-                  updatePrefsMutation.mutate({ wellnessTips: val })
-                }
+                value={prefs?.wellnessTips ?? false}
+                onValueChange={(val) => updatePrefs({ wellnessTips: val })}
                 trackColor={{ false: "#D0CCC5", true: "#3D8B5E" }}
                 thumbColor="#FFFFFF"
               />

@@ -1,9 +1,6 @@
 import React, { useState, useRef, useCallback } from "react";
-import { useYboardAuth } from "@yboard/auth-mobile";
 import { Plus } from "lucide-react-native";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { orpc, client } from "@/src/utils/query-client";
-import * as Crypto from "expo-crypto";
+import { id } from "@instantdb/react-native";
 import {
   ActivityIndicator,
   ScrollView,
@@ -15,11 +12,19 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import type BottomSheet from "@gorhom/bottom-sheet";
-import MedicationBottomSheet from "@/src/components/MedicationBottomSheet";
+import MedicationBottomSheet, {
+  type MedicationFormValues,
+} from "@/src/components/MedicationBottomSheet";
+import { db } from "@/src/lib/db";
 
 const DAYS_OF_WEEK = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
 
-function getWeekDates(): { day: string; date: number; fullDate: Date; isToday: boolean }[] {
+function getWeekDates(): {
+  day: string;
+  date: number;
+  fullDate: Date;
+  isToday: boolean;
+}[] {
   const today = new Date();
   const dayOfWeek = today.getDay();
   const monday = new Date(today);
@@ -77,241 +82,244 @@ function getRouteLabel(route: string): string {
 }
 
 export default function MedicationsScreen() {
-  const { user } = useYboardAuth();
-  const queryClientInstance = useQueryClient();
+  const { user } = db.useAuth();
   const [selectedDay, setSelectedDay] = useState<number | null>(null);
   const weekDates = getWeekDates();
   const bottomSheetRef = useRef<BottomSheet>(null);
-  type MedForEdit = {
-    id: string;
-    patientId: string;
-    createdById: string;
-    name: string;
-    dosage: string;
-    dosageUnit: string;
-    frequency: string;
-    administrationTime: string | null | undefined;
-    route: string;
-    startDate: string;
-    endDate: string | null | undefined;
-    status: string;
-    notes: string | null | undefined;
-  };
-  const [editingMed, setEditingMed] = useState<MedForEdit | null>(null);
+
+  const [editingMed, setEditingMed] = useState<MedicationFormValues | null>(
+    null,
+  );
 
   const handleOpenAdd = useCallback(() => {
     setEditingMed(null);
     bottomSheetRef.current?.snapToIndex(0);
   }, []);
 
-  const handleOpenEdit = useCallback(
-    (med: MedForEdit) => {
-      setEditingMed(med);
-      bottomSheetRef.current?.snapToIndex(0);
-    },
-    [],
-  );
+  const handleOpenEdit = useCallback((med: MedicationFormValues) => {
+    setEditingMed(med);
+    bottomSheetRef.current?.snapToIndex(0);
+  }, []);
 
   const handleCloseSheet = useCallback(() => {
     bottomSheetRef.current?.close();
     setEditingMed(null);
   }, []);
 
-  const { data: medications, isLoading } = useQuery(
-    orpc.medications.selectAll.queryOptions(),
+  const { isLoading, data } = db.useQuery(
+    user
+      ? {
+          $users: {
+            $: { where: { id: user.id } },
+            patientProfile: {
+              medications: { logs: {} },
+            },
+          },
+        }
+      : null,
   );
-  const { data: medicationLogs } = useQuery(
-    orpc.medicationLogs.selectAll.queryOptions(),
-  );
-  const { data: profile } = useQuery(
-    orpc.patientProfiles.selectAll.queryOptions(),
-  );
-  const currentProfile = profile?.[0];
 
-  const markTakenMutation = useMutation({
-    mutationFn: async (med: { id: string; administrationTime: string | null | undefined }) => {
-      if (!currentProfile) return;
-      const todayStr = new Date().toISOString().split("T")[0];
-      return client.medicationLogs.insertMany({
-        items: [{
-          id: Crypto.randomUUID(),
-          medicationId: med.id,
-          patientId: currentProfile.id,
-          scheduledDate: todayStr,
-          scheduledTime: med.administrationTime ?? "08:00",
-          takenAt: new Date(),
-          skipped: false,
-        }],
-      });
-    },
-    onSuccess: () => {
-      queryClientInstance.invalidateQueries({
-        queryKey: orpc.medicationLogs.selectAll.queryOptions().queryKey,
-      });
-    },
-  });
+  const me = data?.$users?.[0];
+  const profile = me?.patientProfile;
+  const medications = profile?.medications ?? [];
 
   // Derive selected date string
   const todayIndex = weekDates.findIndex((d) => d.isToday);
   const activeIndex = selectedDay ?? todayIndex;
-  const selectedFullDate = activeIndex >= 0 ? weekDates[activeIndex]?.fullDate : new Date();
+  const selectedFullDate =
+    activeIndex >= 0 ? weekDates[activeIndex]?.fullDate : new Date();
   const selectedDateStr = selectedFullDate
-    ? selectedFullDate.toISOString().split("T")[0]
-    : new Date().toISOString().split("T")[0];
+    ? (selectedFullDate.toISOString().split("T")[0] ?? "")
+    : (new Date().toISOString().split("T")[0] ?? "");
 
-  // Filter logs for selected date
-  const logsForDate = medicationLogs?.filter((log) => log.scheduledDate === selectedDateStr) ?? [];
-  const takenMedIds = new Set(logsForDate.filter((l) => l.takenAt).map((l) => l.medicationId));
+  // Build a set of medication ids that have a "taken" log on the selected date.
+  const takenMedIds = new Set<string>();
+  for (const med of medications) {
+    for (const log of med.logs ?? []) {
+      if (log.scheduledDate === selectedDateStr && log.takenAt != null) {
+        takenMedIds.add(med.id);
+        break;
+      }
+    }
+  }
 
-  // Summary stats
-  const activeMedCount = medications?.filter((m) => m.status === "active").length ?? 0;
+  const activeMedCount = medications.filter((m) => m.status === "active").length;
   const dosesPerDay = medications
-    ?.filter((m) => m.status === "active")
-    .reduce((sum, m) => sum + getFrequencyDoses(m.frequency), 0) ?? 0;
+    .filter((m) => m.status === "active")
+    .reduce((sum, m) => sum + getFrequencyDoses(m.frequency), 0);
+
+  const markTaken = async (med: {
+    id: string;
+    administrationTime: string | null | undefined;
+  }) => {
+    if (!profile) return;
+    const todayStr = new Date().toISOString().split("T")[0] ?? "";
+    await db.transact(
+      db.tx.medicationLogs[id()]
+        .update({
+          scheduledDate: todayStr,
+          scheduledTime: med.administrationTime ?? "08:00",
+          takenAt: Date.now(),
+          skipped: false,
+          createdAt: Date.now(),
+        })
+        .link({ medication: med.id, patient: profile.id }),
+    );
+  };
 
   if (!user) return null;
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-    <SafeAreaView style={styles.container}>
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-      >
-        {/* Header */}
-        <View style={styles.header}>
-          <Text style={styles.title}>My Medications</Text>
-          <TouchableOpacity style={styles.addButton} onPress={handleOpenAdd}>
-            <Plus size={22} color="#FFFFFF" />
-          </TouchableOpacity>
-        </View>
-
-        {/* Summary Stats */}
-        <View style={styles.statsRow}>
-          <View style={styles.statCard}>
-            <Text style={styles.statNumber}>{activeMedCount}</Text>
-            <Text style={styles.statLabel}>Active Meds</Text>
-          </View>
-          <View style={styles.statCard}>
-            <Text style={styles.statNumber}>{dosesPerDay}</Text>
-            <Text style={styles.statLabel}>Doses/Day</Text>
-          </View>
-          <View style={styles.statCard}>
-            <Text style={styles.statNumber}>Day {currentProfile?.currentStageDay ?? 1}</Text>
-            <Text style={styles.statLabel}>Current Cycle</Text>
-          </View>
-        </View>
-
-        {/* Week Calendar */}
-        <View style={styles.weekRow}>
-          {weekDates.map((d, i) => (
-            <TouchableOpacity
-              key={i}
-              style={[
-                styles.dayColumn,
-                d.isToday && styles.dayColumnToday,
-                selectedDay === i && styles.dayColumnSelected,
-              ]}
-              onPress={() => setSelectedDay(i)}
-            >
-              <Text
-                style={[
-                  styles.dayLabel,
-                  (d.isToday || selectedDay === i) && styles.dayLabelActive,
-                ]}
-              >
-                {d.day}
-              </Text>
-              <Text
-                style={[
-                  styles.dateLabel,
-                  (d.isToday || selectedDay === i) && styles.dateLabelActive,
-                ]}
-              >
-                {d.date}
-              </Text>
+      <SafeAreaView style={styles.container}>
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+        >
+          {/* Header */}
+          <View style={styles.header}>
+            <Text style={styles.title}>My Medications</Text>
+            <TouchableOpacity style={styles.addButton} onPress={handleOpenAdd}>
+              <Plus size={22} color="#FFFFFF" />
             </TouchableOpacity>
-          ))}
-        </View>
+          </View>
 
-        {/* Medications List */}
-        <View style={styles.medsSection}>
-          {isLoading ? (
-            <ActivityIndicator size="large" color="#3D8B5E" />
-          ) : medications && medications.length > 0 ? (
-            medications.map((med) => {
-              const isTaken = takenMedIds.has(med.id);
-              const displayStatus = isTaken ? "completed" : med.status;
-              const statusColors = getStatusColor(displayStatus);
-              const displayLabel = isTaken
-                ? "Done"
-                : displayStatus.charAt(0).toUpperCase() + displayStatus.slice(1);
-              return (
-                <TouchableOpacity
-                  key={med.id}
-                  style={styles.medCard}
-                  onPress={() =>
-                    !isTaken &&
-                    markTakenMutation.mutate({
-                      id: med.id,
-                      administrationTime: med.administrationTime,
-                    })
-                  }
-                  onLongPress={() => handleOpenEdit({
-                    ...med,
-                    administrationTime: med.administrationTime ?? null,
-                    endDate: med.endDate ?? null,
-                    notes: med.notes ?? null,
-                  })}
-                  activeOpacity={0.7}
+          {/* Summary Stats */}
+          <View style={styles.statsRow}>
+            <View style={styles.statCard}>
+              <Text style={styles.statNumber}>{activeMedCount}</Text>
+              <Text style={styles.statLabel}>Active Meds</Text>
+            </View>
+            <View style={styles.statCard}>
+              <Text style={styles.statNumber}>{dosesPerDay}</Text>
+              <Text style={styles.statLabel}>Doses/Day</Text>
+            </View>
+            <View style={styles.statCard}>
+              <Text style={styles.statNumber}>
+                Day {profile?.currentStageDay ?? 1}
+              </Text>
+              <Text style={styles.statLabel}>Current Cycle</Text>
+            </View>
+          </View>
+
+          {/* Week Calendar */}
+          <View style={styles.weekRow}>
+            {weekDates.map((d, i) => (
+              <TouchableOpacity
+                key={i}
+                style={[
+                  styles.dayColumn,
+                  d.isToday && styles.dayColumnToday,
+                  selectedDay === i && styles.dayColumnSelected,
+                ]}
+                onPress={() => setSelectedDay(i)}
+              >
+                <Text
+                  style={[
+                    styles.dayLabel,
+                    (d.isToday || selectedDay === i) && styles.dayLabelActive,
+                  ]}
                 >
-                  <View style={styles.medIndicator} />
-                  <View style={styles.medContent}>
-                    <View style={styles.medHeader}>
-                      <Text style={styles.medName}>
-                        {med.name} {med.dosage}
-                        {med.dosageUnit}
-                      </Text>
-                      <View
-                        style={[
-                          styles.statusBadge,
-                          { backgroundColor: statusColors.bg },
-                        ]}
-                      >
-                        <Text
+                  {d.day}
+                </Text>
+                <Text
+                  style={[
+                    styles.dateLabel,
+                    (d.isToday || selectedDay === i) && styles.dateLabelActive,
+                  ]}
+                >
+                  {d.date}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          {/* Medications List */}
+          <View style={styles.medsSection}>
+            {isLoading ? (
+              <ActivityIndicator size="large" color="#3D8B5E" />
+            ) : medications.length > 0 ? (
+              medications.map((med) => {
+                const isTaken = takenMedIds.has(med.id);
+                const displayStatus = isTaken ? "completed" : med.status;
+                const statusColors = getStatusColor(displayStatus);
+                const displayLabel = isTaken
+                  ? "Done"
+                  : displayStatus.charAt(0).toUpperCase() +
+                    displayStatus.slice(1);
+                return (
+                  <TouchableOpacity
+                    key={med.id}
+                    style={styles.medCard}
+                    onPress={() =>
+                      !isTaken &&
+                      markTaken({
+                        id: med.id,
+                        administrationTime: med.administrationTime,
+                      })
+                    }
+                    onLongPress={() =>
+                      handleOpenEdit({
+                        id: med.id,
+                        name: med.name,
+                        dosage: med.dosage,
+                        dosageUnit: med.dosageUnit,
+                        frequency: med.frequency,
+                        administrationTime: med.administrationTime ?? "",
+                        route: med.route,
+                        notes: med.notes ?? "",
+                      })
+                    }
+                    activeOpacity={0.7}
+                  >
+                    <View style={styles.medIndicator} />
+                    <View style={styles.medContent}>
+                      <View style={styles.medHeader}>
+                        <Text style={styles.medName}>
+                          {med.name} {med.dosage}
+                          {med.dosageUnit}
+                        </Text>
+                        <View
                           style={[
-                            styles.statusText,
-                            { color: statusColors.text },
+                            styles.statusBadge,
+                            { backgroundColor: statusColors.bg },
                           ]}
                         >
-                          {displayLabel}
-                        </Text>
+                          <Text
+                            style={[
+                              styles.statusText,
+                              { color: statusColors.text },
+                            ]}
+                          >
+                            {displayLabel}
+                          </Text>
+                        </View>
                       </View>
+                      <Text style={styles.medDetails}>
+                        {med.administrationTime ?? "Morning"} ·{" "}
+                        {getRouteLabel(med.route)}
+                      </Text>
                     </View>
-                    <Text style={styles.medDetails}>
-                      {med.administrationTime ?? "Morning"} ·{" "}
-                      {getRouteLabel(med.route)}
-                    </Text>
-                  </View>
-                </TouchableOpacity>
-              );
-            })
-          ) : (
-            <View style={styles.emptyState}>
-              <Text style={styles.emptyStateText}>No medications assigned yet</Text>
-            </View>
-          )}
-        </View>
-      </ScrollView>
-
-    </SafeAreaView>
-    <MedicationBottomSheet
-      bottomSheetRef={bottomSheetRef}
-      medication={editingMed}
-      patientId={currentProfile?.id ?? ""}
-      userId={user?.id ?? ""}
-      onClose={handleCloseSheet}
-    />
+                  </TouchableOpacity>
+                );
+              })
+            ) : (
+              <View style={styles.emptyState}>
+                <Text style={styles.emptyStateText}>
+                  No medications assigned yet
+                </Text>
+              </View>
+            )}
+          </View>
+        </ScrollView>
+      </SafeAreaView>
+      <MedicationBottomSheet
+        bottomSheetRef={bottomSheetRef}
+        medication={editingMed}
+        patientId={profile?.id ?? ""}
+        userId={user?.id ?? ""}
+        onClose={handleCloseSheet}
+      />
     </GestureHandlerRootView>
   );
 }

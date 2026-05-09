@@ -13,14 +13,14 @@ import {
   View,
   Platform,
 } from "react-native";
-import { useYboardAuth } from "@yboard/auth-mobile";
 import { useEffect } from "react";
 import * as Haptics from "expo-haptics";
+import { db } from "@/src/lib/db";
 
 const AppSidebar: React.FC = () => {
   const router = useRouter();
   const pathname = usePathname();
-  const { user } = useYboardAuth();
+  const { user } = db.useAuth();
   const [activeTab, setActiveTab] = React.useState("/");
 
   useEffect(() => {

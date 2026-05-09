@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { useYboardAuth } from "@yboard/auth-mobile";
 import {
   ActivityIndicator,
   Alert,
@@ -12,11 +11,10 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { orpc, client } from "@/src/utils/query-client";
-import * as Crypto from "expo-crypto";
+import { id } from "@instantdb/react-native";
 import { LineChart } from "@/src/components/charts/LineChart";
 import { BarChart } from "@/src/components/charts/BarChart";
+import { db } from "@/src/lib/db";
 
 function formatDate(date: Date): string {
   return date.toLocaleDateString("en-US", {
@@ -40,29 +38,8 @@ function shortDayLabel(dateStr: string): string {
   return `${m}/${d}`;
 }
 
-interface SymptomEntry {
-  id: string;
-  patientId: string;
-  date: string;
-  abdominalPain: number | null | undefined;
-  fatigue: number | null | undefined;
-  nausea: boolean;
-  breastTenderness: boolean;
-  weightKg: string | null | undefined;
-  temperatureCelsius: string | null | undefined;
-  notes: string | null | undefined;
-  createdAt: Date;
-  updatedAt: Date;
-}
-
-interface PatientProfile {
-  id: string;
-  [key: string]: unknown;
-}
-
 export default function JournalScreen() {
-  const { user } = useYboardAuth();
-  const queryClient = useQueryClient();
+  const { user, isLoading: authLoading } = db.useAuth();
 
   const [activeTab, setActiveTab] = useState<"log" | "trends">("log");
   const [abdominalPain, setAbdominalPain] = useState(3);
@@ -74,25 +51,31 @@ export default function JournalScreen() {
   const [notes, setNotes] = useState("");
   const [existingEntryId, setExistingEntryId] = useState<string | null>(null);
   const [trendRange, setTrendRange] = useState<"week" | "month">("week");
+  const [submitting, setSubmitting] = useState(false);
 
-  const { data: entries, isLoading: entriesLoading } = useQuery(
-    orpc.symptomEntries.selectAll.queryOptions()
+  const { isLoading: entriesLoading, data } = db.useQuery(
+    user
+      ? {
+          $users: {
+            $: { where: { id: user.id } },
+            patientProfile: {
+              symptomEntries: {},
+            },
+          },
+        }
+      : null,
   );
 
-  const { data: profiles } = useQuery(
-    orpc.patientProfiles.selectAll.queryOptions()
-  );
+  const me = data?.$users?.[0];
+  const profile = me?.patientProfile;
+  const entries = profile?.symptomEntries ?? [];
 
-  const patientId = (profiles as PatientProfile[] | undefined)?.[0]?.id ?? "";
   const today = new Date();
   const todayStr = toDateString(today);
 
   // Pre-populate today's entry
   useEffect(() => {
-    if (!entries) return;
-    const todayEntry = (entries as SymptomEntry[]).find(
-      (e) => e.date === todayStr
-    );
+    const todayEntry = entries.find((e) => e.date === todayStr);
     if (todayEntry) {
       setExistingEntryId(todayEntry.id);
       setAbdominalPain(todayEntry.abdominalPain ?? 3);
@@ -105,70 +88,65 @@ export default function JournalScreen() {
     } else {
       setExistingEntryId(null);
     }
+    // entries is a derived array; depend on its length and the today key.
   }, [entries, todayStr]);
 
-  const saveMutation = useMutation({
-    mutationFn: async (entry: {
-      patientId: string;
-      date: string;
-      abdominalPain: number;
-      fatigue: number;
-      nausea: boolean;
-      breastTenderness: boolean;
-      weightKg: string;
-      temperatureCelsius: string;
-      notes: string;
-    }) => {
-      if (existingEntryId) {
-        return client.symptomEntries.updateMany({
-          items: [{ id: existingEntryId, ...entry }],
-        });
-      }
-      return client.symptomEntries.insertMany({
-        items: [{ id: Crypto.randomUUID(), ...entry }],
-      });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: orpc.symptomEntries.selectAll.queryOptions().queryKey,
-      });
-      Alert.alert("Saved", "Your journal entry has been saved.");
-    },
-    onError: () => {
-      Alert.alert("Error", "Failed to save entry. Please try again.");
-    },
-  });
-
-  const handleSave = () => {
-    if (!patientId) {
+  const handleSave = async () => {
+    if (!profile) {
       Alert.alert("Error", "Patient profile not found.");
       return;
     }
-    saveMutation.mutate({
-      patientId,
-      date: todayStr,
-      abdominalPain,
-      fatigue,
-      nausea,
-      breastTenderness,
-      weightKg: weight,
-      temperatureCelsius: temperature,
-      notes,
-    });
+    setSubmitting(true);
+    try {
+      if (existingEntryId) {
+        await db.transact(
+          db.tx.symptomEntries[existingEntryId].update({
+            abdominalPain,
+            fatigue,
+            nausea,
+            breastTenderness,
+            weightKg: weight || undefined,
+            temperatureCelsius: temperature || undefined,
+            notes: notes || undefined,
+            updatedAt: Date.now(),
+          }),
+        );
+      } else {
+        await db.transact(
+          db.tx.symptomEntries[id()]
+            .update({
+              date: todayStr,
+              abdominalPain,
+              fatigue,
+              nausea,
+              breastTenderness,
+              weightKg: weight || undefined,
+              temperatureCelsius: temperature || undefined,
+              notes: notes || undefined,
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+            })
+            .link({ patient: profile.id }),
+        );
+      }
+      Alert.alert("Saved", "Your journal entry has been saved.");
+    } catch {
+      Alert.alert("Error", "Failed to save entry. Please try again.");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   // Trend data computation
   const trendData = useMemo(() => {
-    if (!entries) return { pain: [], weight: [], temp: [] };
-
-    const typedEntries = entries as SymptomEntry[];
     const daysCount = trendRange === "week" ? 7 : 30;
     const cutoff = new Date();
     cutoff.setDate(cutoff.getDate() - daysCount);
     const cutoffStr = toDateString(cutoff);
 
-    const filtered = typedEntries
+    const filtered = entries
       .filter((e) => e.date >= cutoffStr && e.date <= todayStr)
+      .slice()
       .sort((a, b) => a.date.localeCompare(b.date));
 
     const painData: { label: string; value: number }[] = [];
@@ -196,6 +174,16 @@ export default function JournalScreen() {
 
     return { pain: painData, weight: weightData, temp: tempData };
   }, [entries, trendRange, todayStr]);
+
+  if (authLoading) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <View style={styles.centered}>
+          <ActivityIndicator size="large" color="#3D8B5E" />
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   if (!user) return null;
 
@@ -347,9 +335,7 @@ export default function JournalScreen() {
 
       {existingEntryId && (
         <View style={styles.existingBadge}>
-          <Text style={styles.existingBadgeText}>
-            Editing today's entry
-          </Text>
+          <Text style={styles.existingBadgeText}>Editing today's entry</Text>
         </View>
       )}
 
@@ -437,14 +423,11 @@ export default function JournalScreen() {
 
       {/* Save Button */}
       <TouchableOpacity
-        style={[
-          styles.saveButton,
-          saveMutation.isPending && styles.saveButtonDisabled,
-        ]}
+        style={[styles.saveButton, submitting && styles.saveButtonDisabled]}
         onPress={handleSave}
-        disabled={saveMutation.isPending}
+        disabled={submitting}
       >
-        {saveMutation.isPending ? (
+        {submitting ? (
           <ActivityIndicator size="small" color="#FFFFFF" />
         ) : (
           <Text style={styles.saveButtonText}>
@@ -501,6 +484,11 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: "#F5F4F1",
+  },
+  centered: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
   },
   scrollContent: {
     paddingBottom: 100,
