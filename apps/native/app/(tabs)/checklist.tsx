@@ -1,10 +1,7 @@
 import React, { useState } from "react";
-import { useYboardAuth } from "@yboard/auth-mobile";
 import { useRouter } from "expo-router";
 import { ChevronLeft, CheckCircle2, Circle, Info } from "lucide-react-native";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { orpc, client } from "@/src/utils/query-client";
-import * as Crypto from "expo-crypto";
+import { id } from "@instantdb/react-native";
 import {
   ActivityIndicator,
   ScrollView,
@@ -14,6 +11,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { db } from "@/src/lib/db";
 
 const STAGES = [
   { key: "stimulation", label: "Stimulation" },
@@ -34,79 +32,76 @@ const STAGE_TIPS: Record<string, string> = {
 };
 
 export default function ChecklistScreen() {
-  const { user } = useYboardAuth();
+  const { user, isLoading: authLoading } = db.useAuth();
   const router = useRouter();
-  const queryClient = useQueryClient();
 
-  const { data: profile } = useQuery(
-    orpc.patientProfiles.selectAll.queryOptions(),
+  const { isLoading, data } = db.useQuery(
+    user
+      ? {
+          $users: {
+            $: { where: { id: user.id } },
+            patientProfile: {
+              checklistCompletions: { item: {} },
+            },
+          },
+          checklistItems: {},
+        }
+      : null,
   );
-  const currentProfile = profile?.[0];
-  const currentStage = currentProfile?.currentStage ?? "stimulation";
 
+  const me = data?.$users?.[0];
+  const profile = me?.patientProfile;
+  const checklistItems = data?.checklistItems ?? [];
+  const completions = profile?.checklistCompletions ?? [];
+
+  const currentStage = profile?.currentStage ?? "stimulation";
   const [selectedStage, setSelectedStage] = useState<string>(currentStage);
 
-  const { data: checklistItems, isLoading: itemsLoading } = useQuery(
-    orpc.checklistItems.selectAll.queryOptions(),
-  );
-
-  const { data: completions } = useQuery(
-    orpc.checklistCompletions.selectAll.queryOptions(),
-  );
-
-  const todayStr = new Date().toISOString().split("T")[0];
+  const todayStr = new Date().toISOString().split("T")[0] ?? "";
 
   const completionMap = new Map<string, string>();
-  completions
-    ?.filter((c) => c.date === todayStr)
-    ?.forEach((c) => {
-      completionMap.set(c.checklistItemId, c.id);
-    });
+  for (const c of completions) {
+    if (c.date === todayStr && c.item?.id) {
+      completionMap.set(c.item.id, c.id);
+    }
+  }
 
-  const stageItems =
-    checklistItems?.filter((item) => item.stage === selectedStage) ?? [];
+  const stageItems = checklistItems.filter(
+    (item) => item.stage === selectedStage,
+  );
 
   const completedCount = stageItems.filter((item) =>
     completionMap.has(item.id),
   ).length;
   const totalCount = stageItems.length;
-  const progressPercent = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
+  const progressPercent =
+    totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
 
-  const toggleMutation = useMutation({
-    mutationFn: async ({
-      itemId,
-      isCompleted,
-    }: {
-      itemId: string;
-      isCompleted: boolean;
-    }) => {
-      if (!currentProfile) return;
-      if (isCompleted) {
-        const completionId = completionMap.get(itemId);
-        if (completionId) {
-          return client.checklistCompletions.deleteMany({
-            ids: [completionId],
-          });
-        }
-      } else {
-        return client.checklistCompletions.insertMany({
-          items: [
-            {
-              id: Crypto.randomUUID(),
-              checklistItemId: itemId,
-              patientId: currentProfile.id,
-              date: todayStr,
-            },
-          ],
-        });
+  const toggleItem = async (itemId: string, isCompleted: boolean) => {
+    if (!profile) return;
+    if (isCompleted) {
+      const completionId = completionMap.get(itemId);
+      if (completionId) {
+        await db.transact(db.tx.checklistCompletions[completionId].delete());
       }
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: orpc.checklistCompletions.selectAll.queryOptions().queryKey,
-      });
-    },
-  });
+      return;
+    }
+    await db.transact(
+      db.tx.checklistCompletions[id()]
+        .update({ date: todayStr, completedAt: Date.now() })
+        .link({ patient: profile.id, item: itemId }),
+    );
+  };
+
+  if (authLoading) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <View style={styles.centered}>
+          <ActivityIndicator size="large" color="#3D8B5E" />
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   if (!user) return null;
 
@@ -128,7 +123,7 @@ export default function ChecklistScreen() {
             <Text style={styles.title}>Stage Checklist</Text>
             <Text style={styles.subtitle}>
               {STAGES.find((s) => s.key === selectedStage)?.label} — Prepare for
-              Day {currentProfile?.currentStageDay ?? 1}
+              Day {profile?.currentStageDay ?? 1}
             </Text>
           </View>
           <View style={styles.progressCircle}>
@@ -165,7 +160,7 @@ export default function ChecklistScreen() {
 
         {/* Checklist Items */}
         <View style={styles.content}>
-          {itemsLoading ? (
+          {isLoading ? (
             <ActivityIndicator
               size="large"
               color="#3D8B5E"
@@ -173,6 +168,7 @@ export default function ChecklistScreen() {
             />
           ) : stageItems.length > 0 ? (
             stageItems
+              .slice()
               .sort((a, b) => a.sortOrder - b.sortOrder)
               .map((item) => {
                 const isCompleted = completionMap.has(item.id);
@@ -180,12 +176,7 @@ export default function ChecklistScreen() {
                   <TouchableOpacity
                     key={item.id}
                     style={styles.checkItem}
-                    onPress={() =>
-                      toggleMutation.mutate({
-                        itemId: item.id,
-                        isCompleted,
-                      })
-                    }
+                    onPress={() => toggleItem(item.id, isCompleted)}
                     activeOpacity={0.7}
                   >
                     {isCompleted ? (
@@ -236,6 +227,11 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: "#F5F4F1",
+  },
+  centered: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
   },
   scrollContent: {
     paddingBottom: 100,

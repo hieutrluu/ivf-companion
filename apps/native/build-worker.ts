@@ -1,11 +1,12 @@
 import esbuild from 'esbuild';
+import type { Plugin, PluginBuild, OnResolveArgs } from 'esbuild';
 
 // Plugin to create a virtual module for __STATIC_CONTENT_MANIFEST
-const staticManifestPlugin = {
+const staticManifestPlugin: Plugin = {
   name: 'static-manifest',
-  setup(build) {
+  setup(build: PluginBuild) {
     // Intercept imports of __STATIC_CONTENT_MANIFEST
-    build.onResolve({ filter: /^__STATIC_CONTENT_MANIFEST$/ }, args => {
+    build.onResolve({ filter: /^__STATIC_CONTENT_MANIFEST$/ }, (args: OnResolveArgs) => {
       return {
         path: args.path,
         namespace: 'static-manifest',

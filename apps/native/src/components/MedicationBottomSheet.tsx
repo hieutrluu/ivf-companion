@@ -1,9 +1,7 @@
 import React, { useCallback, useMemo, useState, useEffect } from "react";
 import BottomSheet, { BottomSheetView } from "@gorhom/bottom-sheet";
 import { X } from "lucide-react-native";
-import * as Crypto from "expo-crypto";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { orpc, client } from "@/src/utils/query-client";
+import { id } from "@instantdb/react-native";
 import {
   Alert,
   ScrollView,
@@ -13,45 +11,46 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import { db } from "@/src/lib/db";
 
-interface MedicationData {
+export type MedicationFormValues = {
   id: string;
-  patientId: string;
-  createdById: string;
   name: string;
   dosage: string;
   dosageUnit: string;
   frequency: string;
-  administrationTime: string | null | undefined;
+  administrationTime: string;
   route: string;
-  startDate: string;
-  endDate: string | null | undefined;
-  status: string;
-  notes: string | null | undefined;
-}
+  notes: string;
+};
 
 interface MedicationBottomSheetProps {
   bottomSheetRef: React.RefObject<BottomSheet | null>;
-  medication: MedicationData | null;
+  medication: MedicationFormValues | null;
   patientId: string;
   userId: string;
   onClose: () => void;
 }
 
-const DOSAGE_UNITS = ["IU", "mg", "mcg"];
+const DOSAGE_UNITS = ["IU", "mg", "mcg"] as const;
+type DosageUnit = (typeof DOSAGE_UNITS)[number];
+
 const FREQUENCIES = [
   { key: "once_daily", label: "Once daily" },
   { key: "twice_daily", label: "Twice daily" },
   { key: "three_times_daily", label: "Three times daily" },
   { key: "as_needed", label: "As needed" },
-];
+] as const;
+type Frequency = (typeof FREQUENCIES)[number]["key"];
+
 const ROUTES = [
   { key: "subcutaneous_injection", label: "Subcutaneous injection" },
   { key: "oral_capsule", label: "Oral capsule" },
   { key: "oral_tablet", label: "Oral tablet" },
   { key: "intramuscular_injection", label: "Intramuscular injection" },
   { key: "vaginal", label: "Vaginal" },
-];
+] as const;
+type Route = (typeof ROUTES)[number]["key"];
 
 export default function MedicationBottomSheet({
   bottomSheetRef,
@@ -60,129 +59,136 @@ export default function MedicationBottomSheet({
   userId,
   onClose,
 }: MedicationBottomSheetProps) {
-  const queryClient = useQueryClient();
   const snapPoints = useMemo(() => ["90%"], []);
   const isEditing = medication !== null;
 
   const [name, setName] = useState("");
   const [dosage, setDosage] = useState("");
-  const [dosageUnit, setDosageUnit] = useState<"IU" | "mg" | "mcg">("mg");
-  const [frequency, setFrequency] = useState<"once_daily" | "twice_daily" | "three_times_daily" | "as_needed">("once_daily");
+  const [dosageUnit, setDosageUnit] = useState<DosageUnit>("mg");
+  const [frequency, setFrequency] = useState<Frequency>("once_daily");
   const [administrationTime, setAdministrationTime] = useState("");
-  const [route, setRoute] = useState<"subcutaneous_injection" | "oral_capsule" | "oral_tablet" | "intramuscular_injection" | "vaginal">("oral_tablet");
+  const [route, setRoute] = useState<Route>("oral_tablet");
   const [notes, setNotes] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (medication) {
       setName(medication.name);
       setDosage(medication.dosage);
-      setDosageUnit(medication.dosageUnit as "IU" | "mg" | "mcg");
-      setFrequency(medication.frequency as "once_daily" | "twice_daily" | "three_times_daily" | "as_needed");
-      setAdministrationTime(medication.administrationTime ?? "");
-      setRoute(medication.route as "subcutaneous_injection" | "oral_capsule" | "oral_tablet" | "intramuscular_injection" | "vaginal");
-      setNotes(medication.notes ?? "");
+      setDosageUnit(medication.dosageUnit as DosageUnit);
+      setFrequency(medication.frequency as Frequency);
+      setAdministrationTime(medication.administrationTime);
+      setRoute(medication.route as Route);
+      setNotes(medication.notes);
     } else {
       setName("");
       setDosage("");
-      setDosageUnit("mg" as const);
-      setFrequency("once_daily" as const);
+      setDosageUnit("mg");
+      setFrequency("once_daily");
       setAdministrationTime("");
-      setRoute("oral_tablet" as const);
+      setRoute("oral_tablet");
       setNotes("");
     }
   }, [medication]);
 
-  const saveMutation = useMutation({
-    mutationFn: async () => {
-      const todayStr = new Date().toISOString().split("T")[0];
-      if (isEditing) {
-        return client.medications.updateMany({
-          items: [
-            {
-              id: medication.id,
-              name,
-              dosage,
-              dosageUnit,
-              frequency,
-              administrationTime: administrationTime || undefined,
-              route,
-              notes: notes || undefined,
-            },
-          ],
-        });
-      }
-      return client.medications.insertMany({
-        items: [
-          {
-            id: Crypto.randomUUID(),
-            patientId,
-            createdById: userId,
+  const handleSave = useCallback(async () => {
+    if (!name.trim() || !dosage.trim()) {
+      Alert.alert("Required", "Please enter medication name and dosage.");
+      return;
+    }
+    if (!patientId) {
+      Alert.alert("Error", "Patient profile not found.");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      if (isEditing && medication) {
+        await db.transact(
+          db.tx.medications[medication.id].update({
             name,
             dosage,
             dosageUnit,
             frequency,
             administrationTime: administrationTime || undefined,
             route,
-            startDate: todayStr,
-            status: "active",
             notes: notes || undefined,
-          },
-        ],
-      });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: orpc.medications.selectAll.queryOptions().queryKey,
-      });
+            updatedAt: Date.now(),
+          }),
+        );
+      } else {
+        const todayStr = new Date().toISOString().split("T")[0] ?? "";
+        const medId = id();
+        await db.transact(
+          db.tx.medications[medId]
+            .update({
+              name,
+              dosage,
+              dosageUnit,
+              frequency,
+              administrationTime: administrationTime || undefined,
+              route,
+              startDate: todayStr,
+              status: "active",
+              notes: notes || undefined,
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+            })
+            .link({ patient: patientId, createdBy: userId }),
+        );
+      }
       onClose();
-    },
-    onError: () => {
+    } catch {
       Alert.alert("Error", "Failed to save medication. Please try again.");
-    },
-  });
-
-  const deleteMutation = useMutation({
-    mutationFn: async () => {
-      if (!medication) return;
-      return client.medications.deleteMany({ ids: [medication.id] });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: orpc.medications.selectAll.queryOptions().queryKey,
-      });
-      onClose();
-    },
-  });
-
-  const handleSave = useCallback(() => {
-    if (!name.trim() || !dosage.trim()) {
-      Alert.alert("Required", "Please enter medication name and dosage.");
-      return;
+    } finally {
+      setSubmitting(false);
     }
-    saveMutation.mutate();
-  }, [name, dosage, saveMutation]);
+  }, [
+    name,
+    dosage,
+    dosageUnit,
+    frequency,
+    administrationTime,
+    route,
+    notes,
+    isEditing,
+    medication,
+    patientId,
+    userId,
+    onClose,
+  ]);
 
   const handleDelete = useCallback(() => {
+    if (!medication) return;
     Alert.alert(
       "Remove Medication",
-      `Are you sure you want to remove ${medication?.name}?`,
+      `Are you sure you want to remove ${medication.name}?`,
       [
         { text: "Cancel", style: "cancel" },
         {
           text: "Remove",
           style: "destructive",
-          onPress: () => deleteMutation.mutate(),
+          onPress: async () => {
+            setSubmitting(true);
+            try {
+              await db.transact(db.tx.medications[medication.id].delete());
+              onClose();
+            } catch {
+              Alert.alert("Error", "Failed to delete medication.");
+            } finally {
+              setSubmitting(false);
+            }
+          },
         },
       ],
     );
-  }, [medication, deleteMutation]);
+  }, [medication, onClose]);
 
   const ChipSelector = ({
     options,
     selected,
     onSelect,
   }: {
-    options: { key: string; label: string }[];
+    options: ReadonlyArray<{ key: string; label: string }>;
     selected: string;
     onSelect: (key: string) => void;
   }) => (
@@ -263,7 +269,7 @@ export default function MedicationBottomSheet({
                       styles.unitChip,
                       dosageUnit === unit && styles.unitChipActive,
                     ]}
-                    onPress={() => setDosageUnit(unit as typeof dosageUnit)}
+                    onPress={() => setDosageUnit(unit)}
                   >
                     <Text
                       style={[
@@ -285,7 +291,7 @@ export default function MedicationBottomSheet({
             <ChipSelector
               options={FREQUENCIES}
               selected={frequency}
-              onSelect={(key) => setFrequency(key as typeof frequency)}
+              onSelect={(key) => setFrequency(key as Frequency)}
             />
           </View>
 
@@ -295,7 +301,7 @@ export default function MedicationBottomSheet({
             <ChipSelector
               options={ROUTES}
               selected={route}
-              onSelect={(key) => setRoute(key as typeof route)}
+              onSelect={(key) => setRoute(key as Route)}
             />
           </View>
 
@@ -326,12 +332,13 @@ export default function MedicationBottomSheet({
 
           {/* Buttons */}
           <TouchableOpacity
-            style={styles.saveBtn}
+            style={[styles.saveBtn, submitting && { opacity: 0.7 }]}
             onPress={handleSave}
+            disabled={submitting}
             activeOpacity={0.8}
           >
             <Text style={styles.saveBtnText}>
-              {saveMutation.isPending ? "Saving..." : isEditing ? "Update" : "Add Medication"}
+              {submitting ? "Saving..." : isEditing ? "Update" : "Add Medication"}
             </Text>
           </TouchableOpacity>
 
@@ -339,6 +346,7 @@ export default function MedicationBottomSheet({
             <TouchableOpacity
               style={styles.deleteBtn}
               onPress={handleDelete}
+              disabled={submitting}
               activeOpacity={0.7}
             >
               <Text style={styles.deleteBtnText}>Remove Medication</Text>
